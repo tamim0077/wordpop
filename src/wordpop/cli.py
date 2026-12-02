@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import __version__
 from .burn import burn
-from .core import LAYOUTS, build_ass
+from .core import LAYOUTS, build_ass, build_srt, build_vtt
 from .styles import STYLES
 from .words import clip_words, normalize_words
 
@@ -20,7 +20,9 @@ from .words import clip_words, normalize_words
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="wordpop", description="Word-by-word short-form captions as ASS subtitles.")
     p.add_argument("transcript", help="JSON with word timings (Whisper, faster-whisper, WhisperX, Deepgram...)")
-    p.add_argument("-o", "--output", help="write the .ass here (default: stdout, unless --video)")
+    p.add_argument("-o", "--output", help="write the subtitle file here (default: stdout, unless --video)")
+    p.add_argument("--format", default="ass", choices=["srt", "vtt", "ass"],
+                   help="subtitle format (default: ass)")
     p.add_argument("--style", default="pop", choices=list(STYLES))
     p.add_argument("--layout", default="blur", choices=list(LAYOUTS))
     p.add_argument("--title", help="hook text shown at the top")
@@ -45,18 +47,25 @@ def main(argv=None) -> int:
         words = clip_words(words, start, end)
         duration = duration or end - start
 
-    ass = build_ass(words, duration, style=a.style, title=a.title, layout=a.layout, font=a.font,
-                    watermark=a.watermark)
+    if a.format == "srt":
+        text = build_srt(words, duration)
+    elif a.format == "vtt":
+        text = build_vtt(words, duration)
+    else:
+        text = build_ass(words, duration, style=a.style, title=a.title, layout=a.layout, font=a.font,
+                         watermark=a.watermark)
 
     if a.video:
+        if a.format != "ass":
+            p.error("--video needs --format ass (burning burns ASS captions)")
         if not a.out:
             p.error("--video needs --out")
-        burn(a.video, ass, a.out, fonts_dir=a.fonts_dir)
+        burn(a.video, text, a.out, fonts_dir=a.fonts_dir)
         print(f"wrote {a.out}", file=sys.stderr)
     if a.output:
-        Path(a.output).write_text(ass, encoding="utf-8")
+        Path(a.output).write_text(text, encoding="utf-8")
     elif not a.video:
-        sys.stdout.write(ass)
+        sys.stdout.write(text)
     return 0
 
 

@@ -33,6 +33,76 @@ def _clean(text: str) -> str:
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ").strip()
 
 
+def _plain_ts(t: float, sep: str) -> str:
+    """HH:MM:SS<sep>mmm — SRT uses a comma, VTT a dot."""
+    ms = int(round(max(0.0, t) * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
+
+
+def _plain_cues(words: list[Word], duration: Optional[float], max_words: int, max_span: float,
+                max_gap: float = 0.6) -> list[tuple[float, float, str]]:
+    """One (start, end, text) cue per `group_words` line, no per-word highlight.
+
+    Cue end mirrors `build_ass`: the next line's start, or 0.35 s after the last
+    word, whichever comes first (clamped to `duration`).
+    """
+    if duration is None:
+        duration = (max(w["e"] for w in words) + 0.35) if words else 0.0
+    words = [w for w in words if w["e"] > 0 and w["s"] < duration]
+    groups = list(group_words(words, max_words=max_words, max_span=max_span, max_gap=max_gap))
+    cues: list[tuple[float, float, str]] = []
+    for gi, group in enumerate(groups):
+        nxt = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else duration
+        end = min(nxt, group[-1]["e"] + 0.35, duration)
+        cues.append((group[0]["s"], end, " ".join(_clean(w["w"]) for w in group)))
+    return cues
+
+
+def build_srt(
+    words: list[Word],
+    duration: Optional[float] = None,
+    *,
+    max_words: int = 3,
+    max_span: float = 1.6,
+    max_gap: float = 0.6,
+) -> str:
+    """Return the text of a plain .srt subtitle file.
+
+    words:      [{"w", "s", "e"}] relative to the start of the video
+                (see `normalize_words` / `clip_words`).
+    duration:   video length in seconds; default = last word end + 0.35 s.
+    max_words / max_span / max_gap: line grouping, same as `group_words`
+                (defaults match the "pop" style).
+
+    One numbered cue per caption line, no per-word highlight.
+    """
+    cues = _plain_cues(words, duration, max_words, max_span, max_gap)
+    return "".join(
+        f"{i}\n{_plain_ts(s, ',')} --> {_plain_ts(e, ',')}\n{text}\n\n"
+        for i, (s, e, text) in enumerate(cues, 1)
+    )
+
+
+def build_vtt(
+    words: list[Word],
+    duration: Optional[float] = None,
+    *,
+    max_words: int = 3,
+    max_span: float = 1.6,
+    max_gap: float = 0.6,
+) -> str:
+    """Return the text of a plain .vtt subtitle file (same cues as `build_srt`,
+    with a WEBVTT header and no cue numbers)."""
+    cues = _plain_cues(words, duration, max_words, max_span, max_gap)
+    body = "".join(
+        f"{_plain_ts(s, '.')} --> {_plain_ts(e, '.')}\n{text}\n\n" for s, e, text in cues
+    )
+    return "WEBVTT\n\n" + body
+
+
 def group_words(words: list[Word], max_words: int, max_span: float, max_gap: float = 0.6):
     """Split words into caption lines: by count, by length in time, at pauses and at sentence ends."""
     group: list[Word] = []

@@ -45,6 +45,7 @@ ass = build_ass(clip_words(words, 44.7, 75.2), duration=30.5, style="pop")
 ```bash
 wordpop transcript.json -o captions.ass --style pop --title "wait for it"
 wordpop transcript.json --video in.mp4 --out out.mp4 --style neon --start 44.7 --end 75.2
+wordpop transcript.json -o captions.srt --format srt  # plain subtitles: --format srt|vtt|ass
 ```
 
 ## Styles

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from wordpop import STYLES, Style, build_ass, clip_words, colour, normalize_words
+from wordpop import STYLES, Style, build_ass, build_srt, build_vtt, clip_words, colour, normalize_words
 from wordpop.cli import main
 
 WORDS = [
@@ -110,6 +110,48 @@ def test_ass_override_chars_escaped():
     assert "\\b1" not in ass
 
 
+# --- build_srt / build_vtt -------------------------------------------------
+
+def test_srt_numbered_cues_comma_timestamps():
+    srt = build_srt(WORDS, 5.0, max_words=5, max_span=2.4)
+    assert srt == (
+        "1\n00:00:00,500 --> 00:00:02,750\nno way he did that.\n\n"
+        "2\n00:00:03,500 --> 00:00:04,150\nchat\n\n"
+    )
+
+
+def test_srt_grouping_matches_ass_lines():
+    # same line grouping as build_ass with the "clean" style (max 5 words, 2.4 s span)
+    ass = build_ass(WORDS, 5.0, style="clean")
+    ass_texts = [l.split(",Cap,,0,0,0,,", 1)[1] for l in dialogues(ass)]
+    srt_texts = [block.split("\n", 2)[2].strip() for block in build_srt(WORDS, 5.0, max_words=5,
+                                                                        max_span=2.4).strip().split("\n\n")]
+    assert srt_texts == ass_texts == ["no way he did that.", "chat"]
+
+
+def test_srt_no_per_word_highlight_or_ass_tags():
+    srt = build_srt(WORDS, 5.0)
+    assert "{" not in srt and "\\" not in srt
+    assert srt.count("-->") == 3  # default grouping: 3 words/line, 1.6 s span
+
+
+def test_vtt_header_dot_timestamps_no_numbers():
+    vtt = build_vtt(WORDS, 5.0, max_words=5, max_span=2.4)
+    assert vtt == (
+        "WEBVTT\n\n"
+        "00:00:00.500 --> 00:00:02.750\nno way he did that.\n\n"
+        "00:00:03.500 --> 00:00:04.150\nchat\n\n"
+    )
+
+
+def test_srt_vtt_empty_and_default_duration():
+    assert build_srt([]) == ""
+    assert build_vtt([]) == "WEBVTT\n\n"
+    # default duration = last word end + 0.35 s, same as build_ass
+    assert build_srt(WORDS).rstrip().endswith("chat")
+    assert "00:00:03,500 --> 00:00:04,150" in build_srt(WORDS)
+
+
 # --- cli -----------------------------------------------------------------
 
 def test_cli_writes_file(tmp_path):
@@ -119,3 +161,23 @@ def test_cli_writes_file(tmp_path):
     assert main([str(src), "-o", str(out), "--style", "beast", "--start", "1", "--end", "3"]) == 0
     text = out.read_text(encoding="utf-8")
     assert "Luckiest Guy" in text and "Dialogue:" in text
+
+
+def test_cli_format_srt_and_vtt(tmp_path):
+    src = tmp_path / "t.json"
+    src.write_text(json.dumps({"words": WORDS}))
+    srt_path = tmp_path / "c.srt"
+    assert main([str(src), "-o", str(srt_path), "--format", "srt"]) == 0
+    srt = srt_path.read_text(encoding="utf-8")
+    assert srt.startswith("1\n00:00:00,500 --> ") and "Dialogue:" not in srt
+    vtt_path = tmp_path / "c.vtt"
+    assert main([str(src), "-o", str(vtt_path), "--format", "vtt"]) == 0
+    vtt = vtt_path.read_text(encoding="utf-8")
+    assert vtt.startswith("WEBVTT\n\n00:00:00.500 --> ") and "Dialogue:" not in vtt
+
+
+def test_cli_video_needs_ass_format(tmp_path):
+    src = tmp_path / "t.json"
+    src.write_text(json.dumps({"words": WORDS}))
+    with pytest.raises(SystemExit):
+        main([str(src), "--format", "srt", "--video", "in.mp4", "--out", "out.mp4"])
