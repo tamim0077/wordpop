@@ -1,6 +1,7 @@
 """Build an ASS subtitle file with word-by-word highlighted captions."""
 from __future__ import annotations
 
+import math
 from typing import Optional, Union
 
 from .styles import BLACK, WHITE, Style, colour, get_style
@@ -18,12 +19,24 @@ PLACEMENT = {
 DEFAULT_FONT = "Anton"
 
 
-def _ts(t: float) -> str:
-    cs = int(round(max(0.0, t) * 100))
+def _format_cs(cs: int) -> str:
     h, cs = divmod(cs, 360000)
     m, cs = divmod(cs, 6000)
     s, cs = divmod(cs, 100)
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _interval(start: float, end: float, limit: int):
+    """Return positive ASS timestamps bounded by the last available centisecond."""
+    if end <= max(0.0, start) or limit <= 0:
+        return None
+    a = min(limit, int(round(max(0.0, start) * 100)))
+    b = min(limit, int(round(max(0.0, end) * 100)))
+    # A collapsed interval has no positive duration at ASS resolution.
+    # Do not backdate its start: that could overlap its preceding caption.
+    if b <= a:
+        return None
+    return _format_cs(a), _format_cs(b)
 
 
 def _clean(text: str) -> str:
@@ -123,8 +136,16 @@ def build_ass(
         raise ValueError(f"unknown layout {layout!r}; pick one of {', '.join(LAYOUTS)}")
     if watermark_size not in ("small", "full"):
         raise ValueError("watermark_size must be 'small' or 'full'")
+    inferred_duration = duration is None
     if duration is None:
         duration = (max(w["e"] for w in words) + 0.35) if words else 0.0
+    if not math.isfinite(duration) or duration < 0 or not math.isfinite(duration * 100):
+        raise ValueError("duration must be finite, non-negative and representable in ASS")
+    limit = round(duration * 100)
+    # An explicit clip length is a hard bound. Preserve historical rounding
+    # when only an inferred word-end + padding duration was given.
+    if not inferred_duration and limit / 100 > duration:
+        limit -= 1
 
     align, mv = PLACEMENT[layout]
     if margin_v is not None:
@@ -138,12 +159,15 @@ def build_ass(
         group_end = min(nxt, group[-1]["e"] + 0.35, duration)
         if st.plate:
             text = " ".join(_clean(w["w"]) for w in group)
-            lines.append(f"Dialogue: 0,{_ts(group[0]['s'])},{_ts(group_end)},Cap,,0,0,0,,{text}")
+            stamps = _interval(group[0]["s"], group_end, limit)
+            if stamps:
+                lines.append(f"Dialogue: 0,{stamps[0]},{stamps[1]},Cap,,0,0,0,,{text}")
             continue
         texts = [_clean(w["w"]).upper() if st.uppercase else _clean(w["w"]) for w in group]
         for i, w in enumerate(group):
             end = group[i + 1]["s"] if i + 1 < len(group) else group_end
-            if end <= w["s"]:
+            stamps = _interval(w["s"], end, limit)
+            if stamps is None:
                 continue
             parts = []
             for j, t in enumerate(texts):
@@ -153,16 +177,16 @@ def build_ass(
                     parts.append(f"{{\\alpha&H99&}}{t}{{\\r}}")  # not said yet: dimmed
                 else:
                     parts.append(t)
-            lines.append(f"Dialogue: 0,{_ts(w['s'])},{_ts(end)},Cap,,0,0,0,,{' '.join(parts)}")
+            lines.append(f"Dialogue: 0,{stamps[0]},{stamps[1]},Cap,,0,0,0,,{' '.join(parts)}")
 
-    if title:
+    if title and limit > 0:
         # The hook stays up the whole video (people join mid-loop). In split it
         # sits on the line between the cam and the gameplay, off the face.
         pos = "\\an5\\pos(540,768)" if layout == "split" else ""
-        lines.append(f"Dialogue: 1,{_ts(0)},{_ts(duration)},Hook,,0,0,0,,"
+        lines.append(f"Dialogue: 1,{_format_cs(0)},{_format_cs(limit)},Hook,,0,0,0,,"
                      f"{{{pos}\\fad(150,0)}}{_clean(title).upper()}")
-    if watermark:
+    if watermark and limit > 0:
         mark = "MarkFull" if watermark_size == "full" else "MarkSmall"
-        lines.append(f"Dialogue: 2,{_ts(0)},{_ts(duration)},{mark},,0,0,0,,{_clean(watermark)}")
+        lines.append(f"Dialogue: 2,{_format_cs(0)},{_format_cs(limit)},{mark},,0,0,0,,{_clean(watermark)}")
 
     return _header(st, font, hook_font or font, align, mv) + "\n".join(lines) + "\n"
