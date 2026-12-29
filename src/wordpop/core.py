@@ -30,7 +30,9 @@ def _clean(text: str) -> str:
     # Caption fonts have no emoji glyphs (they'd burn in as boxes): drop emoji and
     # pictographic symbols, keep letters, accents, punctuation and currency.
     text = "".join(ch for ch in text if ord(ch) < 0x2300 or 0x3000 <= ord(ch) < 0x1F000)
-    return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ").strip()
+    # ASS dialogue is line based; CR and Unicode separators also end a line.
+    text = " ".join(text.splitlines())
+    return text.replace("\\", "").replace("{", "(").replace("}", ")").strip()
 
 
 def group_words(words: list[Word], max_words: int, max_span: float, max_gap: float = 0.6):
